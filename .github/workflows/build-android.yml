@@ -52,9 +52,40 @@ jobs:
           export PATH="$SDK/platform-tools:$PATH"
           "$SDKMANAGER" --install 'emulator' 'system-images;android-35;google_apis;x86_64'
           echo no | "$AVDCREATOR" create avd --force --name lifefit_test --package 'system-images;android-35;google_apis;x86_64'
-          "$SDK/emulator/emulator" -avd lifefit_test -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 2048 -cores 2 > "$RUNNER_TEMP/lifefit-emulator.log" 2>&1 &
-          trap 'adb emu kill || true' EXIT
-          timeout 180 adb wait-for-device
+          "$SDK/emulator/emulator" -accel-check
+          adb start-server
+          "$SDK/emulator/emulator" -avd lifefit_test -no-window -no-audio -no-boot-anim -no-snapshot -gpu software -memory 2048 -cores 2 > "$RUNNER_TEMP/lifefit-emulator.log" 2>&1 &
+          EMULATOR_PID=$!
+          trap 'status=$?; if [ "$status" -ne 0 ]; then tail -150 "$RUNNER_TEMP/lifefit-emulator.log"; fi; adb emu kill || true; kill "$EMULATOR_PID" 2>/dev/null || true' EXIT
+          for i in $(seq 1 90); do
+            kill -0 "$EMULATOR_PID" || { echo 'Emulator exited during startup'; exit 1; }
+            adb devices | grep -q 
+          for i in $(seq 1 120); do
+            [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ] && break
+            sleep 2
+          done
+          [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]
+          adb shell input keyevent 82
+          SIGNER=$(find "$SDK/build-tools" -maxdepth 2 -type f -name apksigner | sort -V | tail -n1)
+          # Ephemeral test certificate only; the owner's signing key never enters CI.
+          keytool -genkeypair -alias ci-test -keystore "$RUNNER_TEMP/ci-test.p12" -storepass android -keypass android -keyalg RSA -keysize 3072 -validity 30 -dname 'CN=LifeFit CI Test'
+          "$SIGNER" sign --ks "$RUNNER_TEMP/ci-test.p12" --ks-pass pass:android --ks-key-alias ci-test --v4-signing-enabled false --out "$RUNNER_TEMP/lifefit-test.apk" android/app/build/outputs/apk/release/app-release-unsigned.apk
+          "$SIGNER" verify "$RUNNER_TEMP/lifefit-test.apk"
+          adb install --no-streaming "$RUNNER_TEMP/lifefit-test.apk"
+          adb shell am start -W -n com.lifefit.os.v2/com.lifefit.os.MainActivity
+          sleep 5
+          if ! adb shell pidof com.lifefit.os.v2; then adb logcat -d -s AndroidRuntime; exit 1; fi
+          echo 'Release APK installed and launched successfully.'
+
+      - name: Upload unsigned release for private signing
+        uses: actions/upload-artifact@v4
+        with:
+          name: LifeFit-2.0-unsigned-release
+          path: android/app/build/outputs/apk/release/app-release-unsigned.apk
+emulator-5554\\tdevice' && break
+            sleep 2
+          done
+          timeout 30 adb wait-for-device
           for i in $(seq 1 120); do
             [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ] && break
             sleep 2
