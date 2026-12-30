@@ -10,11 +10,11 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.lifefit.os"
+        applicationId = "com.lifefit.os.v2"
         minSdk = 26
         targetSdk = 35
-        versionCode = 12
-        versionName = "1.2-dev"
+        versionCode = 20
+        versionName = "2.0"
     }
 
     compileOptions {
@@ -24,6 +24,13 @@ android {
 
     kotlinOptions {
         jvmTarget = "17"
+    }
+
+    // Personal-device builds are signed separately with the persistent LifeFit key.
+    buildTypes {
+        getByName("debug") {
+            isDebuggable = false
+        }
     }
 
     buildFeatures {
