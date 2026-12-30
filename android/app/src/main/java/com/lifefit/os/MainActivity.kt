@@ -22,12 +22,15 @@ import androidx.health.connect.client.PermissionController
 import androidx.health.connect.client.permission.HealthPermission
 import androidx.health.connect.client.records.*
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
 
     private lateinit var healthConnectClient: HealthConnectClient
     private lateinit var repository: HealthConnectRepository
+    private var healthLoadJob: Job? = null
     private val hevyRepository = HevyRepository()
     private var hevyConnectionInProgress by mutableStateOf(false)
 
@@ -60,17 +63,6 @@ class MainActivity : ComponentActivity() {
 
         hevyKeyStore = HevyKeyStore(this)
 
-        val healthConnectAvailable =
-            HealthConnectClient.getSdkStatus(this) ==
-                    HealthConnectClient.SDK_AVAILABLE
-
-        if (healthConnectAvailable) {
-            healthConnectClient = HealthConnectClient.getOrCreate(this)
-            repository = HealthConnectRepository(healthConnectClient)
-        } else {
-            healthMessageState = "Health Connect is not available."
-        }
-
         setContent {
             LifeFitTheme {
                 LifeFitTodayScreen(
@@ -87,21 +79,13 @@ class MainActivity : ComponentActivity() {
                         connectToHevy()
                     },
                     onConnect = {
-                        if (healthConnectAvailable) {
+                        if (prepareHealthConnect()) {
                             permissionLauncher.launch(permissions)
                         }
                     },
-                    onRefresh = {
-                        if (healthConnectAvailable) {
-                            loadHealthData()
-                        }
-                    }
+                    onRefresh = { loadHealthData() }
                 )
             }
-        }
-
-        if (healthConnectAvailable) {
-            loadHealthData()
         }
 
         if (!hevyKeyStore.getApiKey().isNullOrBlank()) {
@@ -109,24 +93,58 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun loadHealthData() = lifecycleScope.launch {
-        try {
-            val granted =
-                healthConnectClient.permissionController.getGrantedPermissions()
+    override fun onResume() {
+        super.onResume()
+        // Refresh on initial launch and whenever the dashboard returns to the foreground.
+        // Health Connect remains the local, permission-controlled data source.
+        loadHealthData()
+    }
 
-            if (!granted.containsAll(permissions)) {
-                healthMessageState = "Health Connect permission needed"
-                return@launch
+    override fun onPause() {
+        healthLoadJob?.cancel()
+        super.onPause()
+    }
+
+    private fun prepareHealthConnect(): Boolean {
+        if (HealthConnectClient.getSdkStatus(this) != HealthConnectClient.SDK_AVAILABLE) {
+            healthDataState = null
+            healthMessageState = "Health Connect is not available."
+            return false
+        }
+        if (!::repository.isInitialized) {
+            healthConnectClient = HealthConnectClient.getOrCreate(this)
+            repository = HealthConnectRepository(healthConnectClient)
+        }
+        return true
+    }
+
+    private fun loadHealthData() {
+        // Permission results and manual refreshes can overlap with onResume.
+        // Cancel the earlier request so it cannot overwrite newer results.
+        healthLoadJob?.cancel()
+        healthLoadJob = lifecycleScope.launch {
+            try {
+                if (!prepareHealthConnect()) return@launch
+
+                val granted = healthConnectClient.permissionController.getGrantedPermissions()
+                if (!granted.containsAll(permissions)) {
+                    healthDataState = null
+                    healthMessageState = "Health Connect permission needed"
+                    return@launch
+                }
+
+                healthMessageState = "Refreshing Health Connect…"
+                healthDataState = repository.readHealthData()
+                healthMessageState = "Health Connect connected"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                healthMessageState =
+                    "Couldn't read Health Connect: ${e.message ?: "Unknown error"}"
             }
-
-            healthMessageState = "Health Connect connected"
-            healthDataState = repository.readHealthData()
-
-        } catch (e: Exception) {
-            healthMessageState =
-                "Couldn't read Health Connect: ${e.message ?: "Unknown error"}"
         }
     }
+
     private fun connectToHevy() = lifecycleScope.launch {
         if (hevyConnectionInProgress) return@launch
 
