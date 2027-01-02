@@ -37,18 +37,13 @@ class BridgeHealthReader(private val hc: HealthConnectClient) {
         suspend fun <T:Record> page(type: KClass<T>, name:String, transform:(T)->JSONObject) {
             if (HealthPermission.getReadPermission(type) !in permissions) { missing.add(name); return }
             try {
-                val records = mutableListOf<JSONObject>()
-                var token: String? = null
-                val visited = mutableSetOf<String>()
-                do {
+                val records = collectBridgePages { token ->
                     val reply = hc.readRecords(ReadRecordsRequest(type,range,pageSize=500,pageToken=token))
-                    records.addAll(reply.records.map(transform))
-                    token = reply.pageToken
-                    if (token != null && !visited.add(token)) error("Repeated Health Connect page")
-                } while (token != null)
+                    BridgePage(reply.records.map(transform), reply.pageToken)
+                }
                 all.addAll(records)
             } catch(e: CancellationException) { throw e }
-            catch(e: Exception) { errors.add(name + ": " + e.javaClass.simpleName) }
+            catch(e: Exception) { errors.add(name + ": " + e.javaClass.simpleName + if(e.message=="Repeated Health Connect page") " (repeated nonempty token)" else "") }
         }
         fun instant(metric:String,unit:String,record:Record,time:Instant,offset:Int?,value:Number?=null):JSONObject =
             JSONObject().put("metric",metric).put("unit",unit)

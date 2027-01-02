@@ -9,12 +9,12 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        applicationId = providers.gradleProperty("bridgeApplicationId").orElse("com.lifefit.os.bridge.test").get()
-        require(applicationId in setOf("com.lifefit.os", "com.lifefit.os.v2", "com.lifefit.os.bridge.test"))
+        applicationId = providers.gradleProperty("bridgeApplicationId").orElse("com.lifefit.os.bridge.test2").get()
+        require(applicationId in setOf("com.lifefit.os", "com.lifefit.os.v2", "com.lifefit.os.bridge.test", "com.lifefit.os.bridge.test2"))
         minSdk = 26
         targetSdk = 35
-        versionCode = 21
-        versionName = "2.1-bridge-test"
+        versionCode = 22
+        versionName = "2.2-bridge-test"
     }
 
     compileOptions {
@@ -48,5 +48,6 @@ dependencies {
     // LifeFit Health Connect data layer
     implementation("androidx.health.connect:connect-client:1.1.0")
     implementation("androidx.work:work-runtime-ktx:2.10.1")
+    testImplementation("junit:junit:4.13.2")
 
 }

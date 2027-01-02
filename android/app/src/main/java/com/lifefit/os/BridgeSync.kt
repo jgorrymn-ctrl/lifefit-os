@@ -40,6 +40,8 @@ class BridgeConfig(context:Context) {
         check(prefs.edit().putString("endpoint",u.toString()).putString("device",device).putString("key",key).commit())
     }
     fun unpair(){check(prefs.edit().remove("endpoint").remove("device").remove("key").putBoolean("background",false).remove("backfillCursor").commit())}
+    fun lastAudit()=prefs.getString("lastAudit",null)
+    fun saveAudit(report:String){check(prefs.edit().putString("lastAudit",report).commit())}
     fun lastSuccess()=prefs.getString("lastSuccess",null)
     fun markSuccess(){check(prefs.edit().putString("lastSuccess",Instant.now().toString()).commit())}
     fun background()=prefs.getBoolean("background",false)

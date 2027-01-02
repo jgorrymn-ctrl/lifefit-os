@@ -34,13 +34,13 @@ class MainActivity : ComponentActivity() {
             this.hint=hint;setText(value);isSingleLine=true;inputType=if(secret)InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD else InputType.TYPE_CLASS_TEXT;view.addView(this)
         }
         fun button(text:String,f:()->Unit)=Button(this).apply{this.text=text;setAllCaps(false);setOnClickListener{f()};view.addView(this)}
-        label("LifeFit Health Bridge",25f)
+        label("LifeFit Health Bridge • Test 2",25f)
         label("Private test • Training & Nutrition remains your main app")
         label("Package: "+packageName)
         status=label("Checking Health Connect…")
         button("Review read permissions"){hc()?.let{permissionLauncher.launch(BridgeHealthReader.reads)}}
         button("Request older history (if supported)"){hc()?.let{if(BridgeSync.historySupported(it))permissionLauncher.launch(BridgeHealthReader.reads+HealthPermissionName.history)else status.text="Older history permission unavailable on this Android version."}}
-        firstDate=field("Audit / backfill start (YYYY-MM-DD)",LocalDate.now(BridgeHealthReader.zone).minusDays(30).toString())
+        firstDate=field("Audit / backfill start (YYYY-MM-DD)",LocalDate.now(BridgeHealthReader.zone).toString())
         button("Read-only audit (no upload)"){work{
             val client=hc()?:error("Health Connect unavailable")
             val reader=BridgeHealthReader(client)
@@ -52,6 +52,7 @@ class MainActivity : ComponentActivity() {
             val gaps=mutableSetOf<String>()
             while(!cursor.isAfter(today)){
                 val end=minOf(cursor.plusDays(6),today)
+                status.text="Reading "+cursor+" to "+end+"…"
                 val r=reader.readWindow(cursor,end)
                 gaps.addAll(r.missingPermissions.map{"Missing permission: "+it});gaps.addAll(r.errors)
                 for(p in r.records){
@@ -64,9 +65,11 @@ class MainActivity : ComponentActivity() {
             }
             details.text=if(counts.isEmpty())"No records returned (not zero measurements)." else counts.entries.joinToString("\n") { (k,n)->"$k: $n\n  "+earliest[k]+" to "+latest[k] }
             if(gaps.isNotEmpty())details.append("\n\nUnavailable / incomplete:\n"+gaps.joinToString("\n"))
+            config.saveAudit(details.text.toString())
             status.text="Local audit finished. No measurements uploaded."
         }}
-        label("Secure pairing",20f)
+        details=label(config.lastAudit()?:"Audit results will appear here.",15f)
+        label("Secure pairing (not enabled during audit)",20f)
         label("Use only the private test endpoint and device key supplied during approved setup. The app never contains your Site's master credentials.")
         endpoint=field("HTTPS pairing endpoint",config.endpoint())
         device=field("Device ID",config.device())
@@ -94,7 +97,6 @@ class MainActivity : ComponentActivity() {
         button("Pause background sync"){config.background(false);BridgeWorker.disable(this);status.text="Background sync paused."}
         button("Cancel current operation"){job?.cancel();status.text="Operation cancelled. Earlier accepted batches remain safe."}
         button("Unpair device"){BridgeWorker.disable(this);config.unpair();endpoint.setText("");device.setText("");key.setText("");refresh()}
-        details=label("")
         setContentView(scroll)
         refresh()
     }
@@ -105,6 +107,7 @@ class MainActivity : ComponentActivity() {
             try {
                 val h=hc()
                 val granted=h?.permissionController?.getGrantedPermissions().orEmpty()
+                if(job?.isActive==true)return@launch
                 status.text=(if(h==null)"Health Connect unavailable" else (BridgeHealthReader.reads.count{it in granted}.toString()+" of 6 core read permissions"))+
                     "\nHistory access: "+(HealthPermissionName.history in granted)+" · Background access: "+(HealthPermissionName.background in granted)+
                     "\nLast successful sync: "+(config.lastSuccess()?:"Never")+"\nPaired: "+config.paired()+" · Background enabled: "+config.background()
