@@ -1,7 +1,6 @@
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
-    id("org.jetbrains.kotlin.plugin.compose")
 }
 
 
@@ -10,11 +9,12 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.lifefit.os.v2"
+        applicationId = providers.gradleProperty("bridgeApplicationId").orElse("com.lifefit.os.bridge.test").get()
+        require(applicationId in setOf("com.lifefit.os", "com.lifefit.os.v2", "com.lifefit.os.bridge.test"))
         minSdk = 26
         targetSdk = 35
-        versionCode = 20
-        versionName = "2.0"
+        versionCode = 21
+        versionName = "2.1-bridge-test"
     }
 
     compileOptions {
@@ -33,9 +33,7 @@ android {
         }
     }
 
-    buildFeatures {
-        compose = true
-    }
+
 
 
 }
@@ -49,13 +47,6 @@ dependencies {
 
     // LifeFit Health Connect data layer
     implementation("androidx.health.connect:connect-client:1.1.0")
+    implementation("androidx.work:work-runtime-ktx:2.10.1")
 
-    // Jetpack Compose UI
-    implementation(platform("androidx.compose:compose-bom:2024.12.01"))
-    implementation("androidx.activity:activity-compose:1.10.0")
-    implementation("androidx.compose.ui:ui")
-    implementation("androidx.compose.ui:ui-tooling-preview")
-    implementation("androidx.compose.material3:material3")
-
-    debugImplementation("androidx.compose.ui:ui-tooling")
 }

@@ -11,11 +11,9 @@ class PermissionsRationaleActivity : ComponentActivity() {
 
         val text = TextView(this).apply {
             text = """
-                LifeFit uses Health Connect to read your health and fitness data.
-
-                This includes activity, exercise, sleep, weight, body composition, resting heart rate, and HRV.
-
-                LifeFit uses this information to provide personalized training, recovery, nutrition, and progress guidance.
+                LifeFit Health Bridge reads only the selected Health Connect measurements.
+                A local audit sends nothing over the internet. Pairing and Sync Now send selected records to your private Training & Nutrition platform over HTTPS for your own health reviews. No workout records are imported from Health Connect.
+                Background sync and older history are optional and depend on Android's permissions. No Health Connect data is changed or deleted. You can pause, unpair or revoke permissions at any time. Existing records remain preserved.
             """.trimIndent()
 
             textSize = 18f

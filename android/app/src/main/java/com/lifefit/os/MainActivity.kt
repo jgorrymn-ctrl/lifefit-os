@@ -1,741 +1,126 @@
 package com.lifefit.os
 
 import android.os.Bundle
+import android.text.InputType
+import android.view.View
+import android.widget.*
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.health.connect.client.HealthConnectClient
 import androidx.health.connect.client.PermissionController
-import androidx.health.connect.client.permission.HealthPermission
-import androidx.health.connect.client.records.*
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import java.time.LocalDate
 
+/** Lightweight bridge, not a second training dashboard. Test package installs separately by default. */
 class MainActivity : ComponentActivity() {
-
-    private lateinit var healthConnectClient: HealthConnectClient
-    private lateinit var repository: HealthConnectRepository
-    private var healthLoadJob: Job? = null
-    private val hevyRepository = HevyRepository()
-    private var hevyConnectionInProgress by mutableStateOf(false)
-
-    private val permissions = setOf(
-        HealthPermission.getReadPermission(StepsRecord::class),
-        HealthPermission.getReadPermission(WeightRecord::class),
-        HealthPermission.getReadPermission(BodyFatRecord::class),
-        HealthPermission.getReadPermission(RestingHeartRateRecord::class),
-        HealthPermission.getReadPermission(HeartRateVariabilityRmssdRecord::class),
-        HealthPermission.getReadPermission(SleepSessionRecord::class),
-        HealthPermission.getReadPermission(ExerciseSessionRecord::class)
-    )
-
-    private var healthDataState by mutableStateOf<LifeFitHealthData?>(null)
-    private var healthMessageState by mutableStateOf("Loading Health Connect…")
-    private var hevyNextWorkoutState by mutableStateOf<String?>(null)
-    private var hevyMessageState by mutableStateOf("Hevy not connected")
-    private var hevyApiKeyInput by mutableStateOf("")
-    private lateinit var hevyKeyStore: HevyKeyStore
-
-    private val permissionLauncher =
-        registerForActivityResult(
-            PermissionController.createRequestPermissionResultContract()
-        ) {
-            loadHealthData()
-        }
-
-    override fun onCreate(savedInstanceState: Bundle?) {
+    private lateinit var status:TextView
+    private lateinit var details:TextView
+    private lateinit var firstDate:EditText
+    private lateinit var endpoint:EditText
+    private lateinit var device:EditText
+    private lateinit var key:EditText
+    private lateinit var config:BridgeConfig
+    private var job:Job?=null
+    private val permissionLauncher=registerForActivityResult(PermissionController.createRequestPermissionResultContract()){ refresh() }
+    override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState)
-
-        hevyKeyStore = HevyKeyStore(this)
-
-        setContent {
-            LifeFitTheme {
-                LifeFitTodayScreen(
-                    data = healthDataState,
-                    healthMessage = healthMessageState,
-                    hevyNextWorkout = hevyNextWorkoutState,
-                    apiKeyInput = hevyApiKeyInput,
-                    onApiKeyChange = { hevyApiKeyInput = it },
-                    hevyStatus = hevyMessageState,
-                    onSaveHevyKey = {
-                        hevyKeyStore.saveApiKey(hevyApiKeyInput)
-                        hevyApiKeyInput = ""
-                        hevyMessageState = "Hevy API key saved securely"
-                        connectToHevy()
-                    },
-                    onConnect = {
-                        if (prepareHealthConnect()) {
-                            permissionLauncher.launch(permissions)
-                        }
-                    },
-                    onRefresh = { loadHealthData() }
-                )
-            }
+        config=BridgeConfig(this)
+        val view=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(26,40,26,32)}
+        val scroll=ScrollView(this).apply{addView(view)}
+        fun label(text:String,size:Float=16f)=TextView(this).apply{this.text=text;textSize=size;setPadding(0,8,0,8);view.addView(this)}
+        fun field(hint:String,value:String="",secret:Boolean=false)=EditText(this).apply{
+            this.hint=hint;setText(value);isSingleLine=true;inputType=if(secret)InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD else InputType.TYPE_CLASS_TEXT;view.addView(this)
         }
-
-        if (!hevyKeyStore.getApiKey().isNullOrBlank()) {
-            connectToHevy()
-        }
-    }
-
-    override fun onResume() {
-        super.onResume()
-        // Refresh on initial launch and whenever the dashboard returns to the foreground.
-        // Health Connect remains the local, permission-controlled data source.
-        loadHealthData()
-    }
-
-    override fun onPause() {
-        healthLoadJob?.cancel()
-        super.onPause()
-    }
-
-    private fun prepareHealthConnect(): Boolean {
-        if (HealthConnectClient.getSdkStatus(this) != HealthConnectClient.SDK_AVAILABLE) {
-            healthDataState = null
-            healthMessageState = "Health Connect is not available."
-            return false
-        }
-        if (!::repository.isInitialized) {
-            healthConnectClient = HealthConnectClient.getOrCreate(this)
-            repository = HealthConnectRepository(healthConnectClient)
-        }
-        return true
-    }
-
-    private fun loadHealthData() {
-        // Permission results and manual refreshes can overlap with onResume.
-        // Cancel the earlier request so it cannot overwrite newer results.
-        healthLoadJob?.cancel()
-        healthLoadJob = lifecycleScope.launch {
-            try {
-                if (!prepareHealthConnect()) return@launch
-
-                val granted = healthConnectClient.permissionController.getGrantedPermissions()
-                if (!granted.containsAll(permissions)) {
-                    healthDataState = null
-                    healthMessageState = "Health Connect permission needed"
-                    return@launch
+        fun button(text:String,f:()->Unit)=Button(this).apply{this.text=text;setAllCaps(false);setOnClickListener{f()};view.addView(this)}
+        label("LifeFit Health Bridge",25f)
+        label("Private test • Training & Nutrition remains your main app")
+        label("Package: "+packageName)
+        status=label("Checking Health Connect…")
+        button("Review read permissions"){hc()?.let{permissionLauncher.launch(BridgeHealthReader.reads)}}
+        button("Request older history (if supported)"){hc()?.let{if(BridgeSync.historySupported(it))permissionLauncher.launch(BridgeHealthReader.reads+HealthPermissionName.history)else status.text="Older history permission unavailable on this Android version."}}
+        firstDate=field("Audit / backfill start (YYYY-MM-DD)",LocalDate.now(BridgeHealthReader.zone).minusDays(30).toString())
+        button("Read-only audit (no upload)"){work{
+            val client=hc()?:error("Health Connect unavailable")
+            val reader=BridgeHealthReader(client)
+            val start=LocalDate.parse(firstDate.text.toString())
+            val today=LocalDate.now(BridgeHealthReader.zone)
+            require(!start.isAfter(today)&&!start.isBefore(today.minusYears(10)))
+            var cursor=start
+            val counts=linkedMapOf<String,Int>();val earliest=mutableMapOf<String,String>();val latest=mutableMapOf<String,String>()
+            val gaps=mutableSetOf<String>()
+            while(!cursor.isAfter(today)){
+                val end=minOf(cursor.plusDays(6),today)
+                val r=reader.readWindow(cursor,end)
+                gaps.addAll(r.missingPermissions.map{"Missing permission: "+it});gaps.addAll(r.errors)
+                for(p in r.records){
+                    val k=p.getString("metric")+" · "+p.getString("source")
+                    val instant=p.getString("start")
+                    counts[k]=(counts[k]?:0)+1
+                    earliest[k]=minOf(earliest[k]?:instant,instant);latest[k]=maxOf(latest[k]?:instant,instant)
                 }
-
-                healthMessageState = "Refreshing Health Connect…"
-                healthDataState = repository.readHealthData()
-                healthMessageState = "Health Connect connected"
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                healthMessageState =
-                    "Couldn't read Health Connect: ${e.message ?: "Unknown error"}"
+                cursor=end.plusDays(1)
             }
-        }
-    }
-
-    private fun connectToHevy() = lifecycleScope.launch {
-        if (hevyConnectionInProgress) return@launch
-
-        val apiKey = hevyKeyStore.getApiKey()
-
-        if (apiKey.isNullOrBlank()) {
-            hevyMessageState = "Enter and save your Hevy API key"
-            return@launch
-        }
-
-        hevyConnectionInProgress = true
-        hevyMessageState = "Connecting to Hevy..."
-
-        try {
-            val response = hevyRepository.getWorkouts(apiKey)
-
-            val workouts = response.getJSONArray("workouts")
-            val lastCompletedRoutineId =
-                (0 until workouts.length())
-                    .map { workouts.getJSONObject(it) }
-                    .firstOrNull { workout ->
-                        workout.optString("routine_id") in setOf(
-                            "419297e3-c558-4a05-b161-f4fd61faa713",
-                            "c64e1497-4dfe-47f7-ad92-3c62bdfb3814",
-                            "32f6df2d-093a-448b-9399-0648d51cb0c3",
-                            "e3a5fd23-bc05-418c-8196-dde708c31f3e"
-                        )
-                    }
-                    ?.optString("routine_id")
-            val routineDays = listOf(
-                "419297e3-c558-4a05-b161-f4fd61faa713",
-                "c64e1497-4dfe-47f7-ad92-3c62bdfb3814",
-                "32f6df2d-093a-448b-9399-0648d51cb0c3",
-                "e3a5fd23-bc05-418c-8196-dde708c31f3e"
-            )
-
-            val lastCompletedIndex = routineDays.indexOf(lastCompletedRoutineId)
-
-            if (lastCompletedIndex >= 0) {
-                hevyNextWorkoutState = nextWorkout(lastCompletedIndex + 1)
-            } else {
-                hevyNextWorkoutState = null
-                hevyMessageState = "Hevy connected • No current routine found in recent workouts"
+            details.text=if(counts.isEmpty())"No records returned (not zero measurements)." else counts.entries.joinToString("\n") { (k,n)->"$k: $n\n  "+earliest[k]+" to "+latest[k] }
+            if(gaps.isNotEmpty())details.append("\n\nUnavailable / incomplete:\n"+gaps.joinToString("\n"))
+            status.text="Local audit finished. No measurements uploaded."
+        }}
+        label("Secure pairing",20f)
+        label("Use only the private test endpoint and device key supplied during approved setup. The app never contains your Site's master credentials.")
+        endpoint=field("HTTPS pairing endpoint",config.endpoint())
+        device=field("Device ID",config.device())
+        key=field("Device signing key (64 hex characters)",secret=true)
+        button("Save pairing"){try{config.pair(endpoint.text.toString(),device.text.toString().trim(),key.text.toString().trim());key.setText("");status.text="Paired locally. Sync Now to test upload."}catch(_:Exception){status.text="Pairing details invalid."}}
+        button("Sync Now (last 7 days)"){work{
+            val today=LocalDate.now(BridgeHealthReader.zone);show(BridgeSync(this).sync(BridgeSync.recentStart(config,today),today))
+        }}
+        button("Backfill from selected date"){work{
+            val start=LocalDate.parse(firstDate.text.toString())
+            val today=LocalDate.now(BridgeHealthReader.zone)
+            require(!start.isAfter(today)&&!start.isBefore(today.minusYears(10)))
+            show(BridgeSync(this).sync(start,today,true))
+        }}
+        button("Restart backfill cursor"){config.cursor(null);status.text="Backfill cursor reset; existing records untouched."}
+        button("Enable background sync"){work{
+            check(config.paired()){"Pair first"}
+            val client=hc()?:error("Health Connect unavailable")
+            if(!BridgeSync.backgroundSupported(client)){status.text="This Android version does not support background reads.";return@work}
+            if(HealthPermissionName.background !in client.permissionController.getGrantedPermissions()){
+                permissionLauncher.launch(BridgeHealthReader.reads+HealthPermissionName.background);status.text="Grant optional background read permission, then tap Enable again.";return@work
             }
-
-            hevyMessageState =
-                "Hevy connected • ${workouts.length()} recent workouts retrieved"
-
-        } catch (e: Exception) {
-            hevyMessageState =
-                "Hevy connection failed: ${e.message ?: "Unknown error"}"
-        } finally {
-            hevyConnectionInProgress = false
+            config.background(true);BridgeWorker.enable(this);status.text="Background sync enabled (approximately every six hours, Android may delay)."
+        }}
+        button("Pause background sync"){config.background(false);BridgeWorker.disable(this);status.text="Background sync paused."}
+        button("Cancel current operation"){job?.cancel();status.text="Operation cancelled. Earlier accepted batches remain safe."}
+        button("Unpair device"){BridgeWorker.disable(this);config.unpair();endpoint.setText("");device.setText("");key.setText("");refresh()}
+        details=label("")
+        setContentView(scroll)
+        refresh()
+    }
+    private fun hc():HealthConnectClient?=if(HealthConnectClient.getSdkStatus(this)==HealthConnectClient.SDK_AVAILABLE)HealthConnectClient.getOrCreate(this)else null
+    private fun refresh(){
+        if(!::status.isInitialized)return
+        lifecycleScope.launch{
+            try {
+                val h=hc()
+                val granted=h?.permissionController?.getGrantedPermissions().orEmpty()
+                status.text=(if(h==null)"Health Connect unavailable" else (BridgeHealthReader.reads.count{it in granted}.toString()+" of 6 core read permissions"))+
+                    "\nHistory access: "+(HealthPermissionName.history in granted)+" · Background access: "+(HealthPermissionName.background in granted)+
+                    "\nLast successful sync: "+(config.lastSuccess()?:"Never")+"\nPaired: "+config.paired()+" · Background enabled: "+config.background()
+            }catch(_:Exception){status.text="Health Connect status unavailable"}
         }
     }
-}
-
-@Composable
-fun LifeFitTheme(content: @Composable () -> Unit) {
-    MaterialTheme(
-        colorScheme = lightColorScheme(
-            primary = LifeFitBlue,
-            secondary = LifeFitNavy,
-            background = LifeFitBackground,
-            surface = Color.White
-        ),
-        content = content
-    )
-}
-
-@Composable
-fun LifeFitTodayScreen(
-    data: LifeFitHealthData?,
-    healthMessage: String,
-    hevyNextWorkout: String?,
-    apiKeyInput: String,
-    onApiKeyChange: (String) -> Unit,
-    hevyStatus: String,
-    onSaveHevyKey: () -> Unit,
-    onConnect: () -> Unit,
-    onRefresh: () -> Unit
-) {
-    Scaffold(
-        containerColor = LifeFitBackground,
-        bottomBar = {
-            LifeFitBottomBar()
-        },
-        floatingActionButton = {
-            ExtendedFloatingActionButton(
-                onClick = { },
-                containerColor = LifeFitBlue,
-                contentColor = Color.White
-            ) {
-                Text(
-                    text = "LifeFit Coach",
-                    fontWeight = FontWeight.Bold
-                )
-            }
-        }
-    ) { padding ->
-
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 18.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-
-            LifeFitHeader()
-
-            ReadinessCard()
-
-            TrainingCard(hevyNextWorkout = hevyNextWorkout)
-
-            ActivityCard(data)
-
-            RecoveryCard(data)
-
-            BodyCard(data)
-
-            NutritionCard()
-
-            HealthConnectCard(
-                healthMessage = healthMessage,
-                onConnect = onConnect,
-                onRefresh = onRefresh
-            )
-
-            HevyConnectionCard(
-                apiKeyInput = apiKeyInput,
-                onApiKeyChange = onApiKeyChange,
-                hevyStatus = hevyStatus,
-                onSaveKey = onSaveHevyKey
-            )
-
-            Spacer(modifier = Modifier.height(72.dp))
+    private fun work(f:suspend ()->Unit){
+        if(job?.isActive==true){status.text="An operation is already running.";return}
+        job=lifecycleScope.launch{
+            try{status.text="Working…";f()}catch(e:CancellationException){throw e}
+            catch(_:Exception){status.text="Operation incomplete. No existing platform records were changed. Retry after checking access and pairing."}
         }
     }
-}
-
-@Composable
-fun LifeFitHeader() {
-    Column {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(
-                modifier = Modifier.weight(1f)
-            ) {
-                Text(
-                    text = "LifeFit",
-                    fontSize = 30.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = LifeFitNavy
-                )
-
-                Text(
-                    text = "TODAY",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = LifeFitBlue
-                )
-            }
-
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = Color.White
-            ) {
-                Text(
-                    text = "Jason  ▾",
-                    modifier = Modifier.padding(
-                        horizontal = 16.dp,
-                        vertical = 10.dp
-                    ),
-                    fontWeight = FontWeight.SemiBold,
-                    color = LifeFitNavy
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.height(8.dp))
-
-        Text(
-            text = "Strong • Lean • Athletic • Healthy",
-            fontSize = 15.sp,
-            color = LifeFitMuted
-        )
+    private fun show(o:BridgeSync.Outcome){
+        status.text=(if(o.finished)"Sync successful" else "Sync incomplete — check permissions/history")+
+            "\nAccepted records: "+o.count+"\nLast successful sync: "+(config.lastSuccess()?:"Never")
+        details.text=(o.missing.map{"Missing: "+it}+o.errors).joinToString("\n")
     }
 }
-
-@Composable
-fun ReadinessCard() {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(22.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = LifeFitNavy
-        )
-    ) {
-        Column(
-            modifier = Modifier.padding(20.dp)
-        ) {
-            Text(
-                text = "READY",
-                color = LifeFitGreen,
-                fontSize = 25.sp,
-                fontWeight = FontWeight.Bold
-            )
-
-            Spacer(modifier = Modifier.height(5.dp))
-
-            Text(
-                text = "Train normally today",
-                color = Color.White,
-                fontSize = 19.sp,
-                fontWeight = FontWeight.SemiBold
-            )
-
-            Spacer(modifier = Modifier.height(7.dp))
-
-            Text(
-                text = "LifeFit is beginning to learn your personal recovery baseline.",
-                color = Color(0xFFC8D5E8),
-                fontSize = 14.sp
-            )
-        }
-    }
-}
-
-@Composable
-fun TrainingCard(hevyNextWorkout: String?) {
-    LifeFitCard(
-        title = "TODAY'S TRAINING"
-    ) {
-        Text(
-            text = hevyNextWorkout ?: nextWorkout(lastCompletedDay = 3),
-            fontSize = 20.sp,
-            fontWeight = FontWeight.Bold,
-            color = LifeFitNavy
-        )
-
-        Spacer(modifier = Modifier.height(4.dp))
-
-        Text(
-            text = "Next in your 4 Day Routine",
-            color = LifeFitMuted,
-            fontSize = 14.sp
-        )
-
-        Spacer(modifier = Modifier.height(14.dp))
-
-        Button(
-            onClick = { },
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp)
-        ) {
-            Text(
-                text = "START WORKOUT",
-                fontWeight = FontWeight.Bold
-            )
-        }
-    }
-}
-
-@Composable
-fun ActivityCard(data: LifeFitHealthData?) {
-    LifeFitCard(
-        title = "ACTIVITY"
-    ) {
-        Text(
-            text = formatNumber(data?.steps),
-            fontSize = 27.sp,
-            fontWeight = FontWeight.Bold,
-            color = LifeFitNavy
-        )
-
-        Text(
-            text = "steps recorded • last 7 days",
-            color = LifeFitMuted,
-            fontSize = 14.sp
-        )
-
-        Spacer(modifier = Modifier.height(8.dp))
-
-        Text(
-            text = "${data?.exerciseSessions ?: "—"} exercise sessions recorded",
-            color = LifeFitBlue,
-            fontWeight = FontWeight.SemiBold
-        )
-    }
-}
-
-@Composable
-fun RecoveryCard(data: LifeFitHealthData?) {
-    LifeFitCard(
-        title = "RECOVERY"
-    ) {
-
-        MetricRow(
-            label = "Sleep • 7 days",
-            value = data?.sleepHours?.let {
-                "%.1f h".format(it)
-            } ?: "—"
-        )
-
-        HorizontalDivider(
-            modifier = Modifier.padding(vertical = 10.dp),
-            color = LifeFitDivider
-        )
-
-        MetricRow(
-            label = "Resting HR",
-            value = data?.restingHeartRate?.let {
-                "$it bpm"
-            } ?: "—"
-        )
-
-        HorizontalDivider(
-            modifier = Modifier.padding(vertical = 10.dp),
-            color = LifeFitDivider
-        )
-
-        MetricRow(
-            label = "HRV • RMSSD",
-            value = data?.hrvMs?.let {
-                "%.0f ms".format(it)
-            } ?: "—"
-        )
-    }
-}
-
-@Composable
-fun BodyCard(data: LifeFitHealthData?) {
-    LifeFitCard(
-        title = "WEIGHT & BODY"
-    ) {
-
-        MetricRow(
-            label = "Latest weight",
-            value = data?.weightLb?.let {
-                "%.1f lb".format(it)
-            } ?: "—"
-        )
-
-        HorizontalDivider(
-            modifier = Modifier.padding(vertical = 10.dp),
-            color = LifeFitDivider
-        )
-
-        MetricRow(
-            label = "Body fat",
-            value = data?.bodyFatPercent?.let {
-                "%.1f%%".format(it)
-            } ?: "—"
-        )
-
-        Spacer(modifier = Modifier.height(8.dp))
-
-        Text(
-            text = "Latest measurement available within 30 days",
-            color = LifeFitMuted,
-            fontSize = 12.sp
-        )
-    }
-}
-
-@Composable
-fun NutritionCard() {
-    LifeFitCard(
-        title = "NUTRITION"
-    ) {
-        Text(
-            text = "Learning Mode",
-            fontSize = 20.sp,
-            fontWeight = FontWeight.Bold,
-            color = LifeFitNavy
-        )
-
-        Spacer(modifier = Modifier.height(5.dp))
-
-        Text(
-            text = "LifeFit will learn your normal intake, recurring foods and habits before recommending calorie targets.",
-            color = LifeFitMuted,
-            fontSize = 14.sp
-        )
-    }
-}
-@Composable
-fun HevyConnectionCard(
-    apiKeyInput: String,
-    onApiKeyChange: (String) -> Unit,
-    hevyStatus: String,
-    onSaveKey: () -> Unit
-) {
-    LifeFitCard(title = "HEVY CONNECTION") {
-
-        Text(
-            text = "Connect your Hevy account to synchronize workouts and routines.",
-            color = LifeFitMuted,
-            fontSize = 14.sp
-        )
-
-        Spacer(modifier = Modifier.height(12.dp))
-
-        OutlinedTextField(
-            value = apiKeyInput,
-            onValueChange = onApiKeyChange,
-            label = { Text("Hevy API Key") },
-            visualTransformation =
-                androidx.compose.ui.text.input.PasswordVisualTransformation(),
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth()
-        )
-        Spacer(modifier = Modifier.height(12.dp))
-
-        Button(
-            onClick = onSaveKey,
-            enabled = apiKeyInput.isNotBlank(),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text("SAVE HEVY KEY")
-        }
-        Spacer(modifier = Modifier.height(10.dp))
-
-        Text(
-            text = hevyStatus,
-            color = LifeFitMuted,
-            fontSize = 14.sp
-        )
-    }
-}
-@Composable
-fun HealthConnectCard(
-    healthMessage: String,
-    onConnect: () -> Unit,
-    onRefresh: () -> Unit
-) {
-    LifeFitCard(
-        title = "DATA CONNECTION"
-    ) {
-
-        Text(
-            text = healthMessage,
-            color = LifeFitMuted
-        )
-
-        Spacer(modifier = Modifier.height(12.dp))
-
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            OutlinedButton(
-                onClick = onConnect,
-                modifier = Modifier.weight(1f)
-            ) {
-                Text("Connect")
-            }
-
-            Button(
-                onClick = onRefresh,
-                modifier = Modifier.weight(1f)
-            ) {
-                Text("Refresh")
-            }
-        }
-    }
-}
-
-@Composable
-fun LifeFitCard(
-    title: String,
-    content: @Composable ColumnScope.() -> Unit
-) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = Color.White
-        )
-    ) {
-        Column(
-            modifier = Modifier.padding(18.dp)
-        ) {
-
-            Text(
-                text = title,
-                color = LifeFitBlue,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold
-            )
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            content()
-        }
-    }
-}
-
-@Composable
-fun MetricRow(
-    label: String,
-    value: String
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-
-        Text(
-            text = label,
-            modifier = Modifier.weight(1f),
-            color = LifeFitMuted,
-            fontSize = 14.sp
-        )
-
-        Text(
-            text = value,
-            color = LifeFitNavy,
-            fontSize = 17.sp,
-            fontWeight = FontWeight.Bold
-        )
-    }
-}
-
-@Composable
-fun LifeFitBottomBar() {
-    NavigationBar(
-        containerColor = Color.White
-    ) {
-
-        NavigationBarItem(
-            selected = true,
-            onClick = { },
-            icon = { Text("●") },
-            label = { Text("Today") }
-        )
-
-        NavigationBarItem(
-            selected = false,
-            onClick = { },
-            icon = { Text("○") },
-            label = { Text("Training") }
-        )
-
-        NavigationBarItem(
-            selected = false,
-            onClick = { },
-            icon = { Text("○") },
-            label = { Text("Nutrition") }
-        )
-
-        NavigationBarItem(
-            selected = false,
-            onClick = { },
-            icon = { Text("○") },
-            label = { Text("Progress") }
-        )
-
-        NavigationBarItem(
-            selected = false,
-            onClick = { },
-            icon = { Text("○") },
-            label = { Text("More") }
-        )
-    }
-}
-
-private val workoutRotation = listOf(
-    "Day 1 — Press / Chest",
-    "Day 2 — Legs",
-    "Day 3 — Pull / Back",
-    "Day 4 — Athletic / Full Body"
-)
-
-private fun nextWorkout(lastCompletedDay: Int): String {
-    val nextIndex = lastCompletedDay % workoutRotation.size
-    return workoutRotation[nextIndex]
-}
-
-private fun formatNumber(value: Long?): String {
-    if (value == null) return "—"
-
-    return "%,d".format(value)
-}
-
-private val LifeFitBlue = Color(0xFF1769E0)
-private val LifeFitNavy = Color(0xFF10284B)
-private val LifeFitBackground = Color(0xFFF3F6FA)
-private val LifeFitMuted = Color(0xFF65758B)
-private val LifeFitDivider = Color(0xFFE5EAF0)
-private val LifeFitGreen = Color(0xFF45D483)
